@@ -354,7 +354,7 @@ async function devRegister(url, save) {
   try { j = await devPost(url, {act: 'register', gtoken: token, name: deviceName()}); }
   catch (e) {
     const m = String(e && e.message), f = new Error(m);
-    f.friendly = m === 'denied' ? 'The sync script is not updated yet. Paste the new code, redeploy it, then try again.' : m === 'not the owner' ? 'That Google account does not own the sync script.' : m === 'wrong app' ? 'The script was made for a different app. Copy the code again from Settings.' : 'Could not sign in: ' + m;
+    f.friendly = m === 'denied' ? 'That URL is still running the old script. Paste the Web app URL from your newest deployment.' : m === 'not the owner' ? 'That Google account does not own the sync script.' : m === 'wrong app' ? 'The script was made for a different app. Copy the code again from Settings.' : 'Could not sign in: ' + m;
     throw f;
   }
   if (save) { try { await saveRelayUrl(url); } catch (e) {} }
@@ -365,7 +365,11 @@ async function devRegister(url, save) {
 }
 async function connectUpgrade(url) {
   try { await getToken(known() ? '' : 'consent'); } catch (e) { toast('Sign-in did not finish. Try again.'); return; }
-  try { await devRegister(url, true); } catch (e) { status = signedIn ? status : 'offline'; render(true); toast(e && e.friendly ? e.friendly : 'Could not connect'); }
+  try { await devRegister(url, true); }
+  catch (e) {
+    if (e && e.message === 'denied') { const alt = await readRelayUrl().catch(() => null); if (alt && alt !== url) { try { await devRegister(alt, false); return; } catch (e2) { e = e2; } } }
+    status = signedIn ? status : 'offline'; render(true); toast(e && e.friendly ? e.friendly : 'Could not connect');
+  }
 }
 function wipeLocal() { ['dash-dev', 'dash-relay', 'dash-in', 'dash-tok', 'dash-cache'].forEach(k => localStorage.removeItem(k)); state = norm({}); token = null; exp = 0; fileId = null; signedIn = false; status = 'offline'; view.devs = null; render(true); }
 function revokedHere() { wipeLocal(); toast('This device was disconnected'); }
