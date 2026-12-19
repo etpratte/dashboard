@@ -203,6 +203,8 @@ form.qa .btn,form.qa .nb{flex:none;white-space:nowrap}
 .mgrid .day:hover{background:var(--accsoft)}
 .mn{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--acc);line-height:1}
 .dayview{position:sticky;bottom:0;z-index:3;background:var(--panel);max-height:42vh;overflow:auto;margin-top:0;box-shadow:0 -10px 14px -10px rgba(0,0,0,.45)}
+.row.dev .t b{font-weight:600}.row.dev small{display:block;color:var(--mute);font-size:12px;margin-top:1px}
+.me{font-style:normal;font-size:11px;font-weight:600;color:var(--acc);margin-left:8px}
 /* ===== phone layout (up to 700px wide); desktop is untouched ===== */
 @media (max-width:700px){
 body{font-size:14px;padding-bottom:calc(70px + env(safe-area-inset-bottom));-webkit-tap-highlight-color:transparent}
@@ -286,7 +288,7 @@ table.hw.hab{min-width:0;table-layout:fixed}
 const CLIENT_ID = '751050802849-tfq9adfabsv9atanq4bco2naqj6na1pa.apps.googleusercontent.com';
 /* ======================================================================= */
 
-const FILE = 'dashboard.json', SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const FILE = 'dashboard.json', SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
 const $app = document.getElementById('app');
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -296,13 +298,7 @@ const now = () => Date.now();
 
 let state = {};
 let view = {tab: (t => t === 'tasks' ? 'hw' : ['home', 'sched', 'hw', 'habit', 'data'].includes(t) ? t : 'home')(localStorage.getItem('dash-tab')), mode: 'week', cur: new Date(), hw: new Date(), hab: new Date(), help: localStorage.getItem('dash-help') === '1', range: +localStorage.getItem('dash-range') || 14};
-(function () {
-  if (typeof location === 'undefined') return;
-  const m = /^#relay=(.+)$/.exec(location.hash); if (!m) return;
-  try { const r = JSON.parse(decodeURIComponent(m[1])); if (r.url && r.key) localStorage.setItem('dash-relay', JSON.stringify(r)); } catch (e) {}
-  history.replaceState(null, '', location.pathname + location.search);
-})();
-let token = null, exp = 0, tc = null, fileId = null, status = 'offline', signedIn = !!relay();
+let token = null, exp = 0, tc = null, fileId = null, status = 'offline', signedIn = !!(relay() || session());
 const known = () => !!localStorage.getItem('dash-in');
 let saveTimer = null, busy = false;
 
@@ -330,22 +326,71 @@ async function relayPut(r, data) {
   const res = await fetch(r.url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({key: r.key, data})}), j = await res.json();
   if (!j || !j.ok) throw new Error((j && j.error) || 'save failed');
 }
-async function relayConnect(url, key) {
-  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url) || !key) { toast('Paste The Web App URL That Ends In /exec'); return; }
-  try { await relayGet({url, key}); } catch (e) { toast('Could Not Connect. Check The URL And Key'); return; }
-  localStorage.setItem('dash-relay', JSON.stringify({url, key})); localStorage.removeItem('dash-rkey');
-  signedIn = true; status = 'syncing'; render(true);
+/* ---------- device sign-in: each device gets its own long-lived pass, kept until you sign it out ---------- */
+function session() { try { const r = JSON.parse(localStorage.getItem('dash-dev')); return r && r.url && r.id && r.token ? r : null; } catch (e) { return null; } }
+async function devPost(url, body) {
+  const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)}), j = await res.json();
+  if (j && j.error) { const e = new Error(j.error); e.denied = j.error === 'denied'; throw e; }
+  return j;
+}
+const devCall = (s, body) => devPost(s.url, {...body, id: s.id, token: s.token});
+function deviceName() {
+  const u = navigator.userAgent || '', os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Mac OS X/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /CrOS/.test(u) ? 'Chromebook' : /Linux/.test(u) ? 'Linux' : 'Device';
+  const br = /Edg\//.test(u) ? 'Edge' : /OPR\/|Opera/.test(u) ? 'Opera' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'Browser';
+  return os + ' \u00B7 ' + br;
+}
+const RFILE = 'relay.json', RURL = /^https:\/\/script\.google\.com\/.+\/exec$/;
+async function driveFind(name) { const r = await (await api('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id)&q=' + encodeURIComponent("name='" + name + "'"))).json(); return r.files[0] ? r.files[0].id : null; }
+async function readRelayUrl() { const id = await driveFind(RFILE); if (!id) return null; const j = await (await api('https://www.googleapis.com/drive/v3/files/' + id + '?alt=media')).json(); return j && RURL.test(j.url) ? j.url : null; }
+async function saveRelayUrl(url) {
+  const body = JSON.stringify({url}), id = await driveFind(RFILE);
+  if (id) { await api('https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media', {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body}); return; }
+  const b = 'dashb' + uid(), meta = JSON.stringify({name: RFILE, parents: ['appDataFolder']});
+  const mp = '--' + b + '\r\nContent-Type: application/json\r\n\r\n' + meta + '\r\n--' + b + '\r\nContent-Type: application/json\r\n\r\n' + body + '\r\n--' + b + '--';
+  await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {method: 'POST', headers: {'Content-Type': 'multipart/related; boundary=' + b}, body: mp});
+}
+async function devRegister(url, save) {
+  let j;
+  try { j = await devPost(url, {act: 'register', gtoken: token, name: deviceName()}); }
+  catch (e) {
+    const m = String(e && e.message), f = new Error(m);
+    f.friendly = m === 'denied' ? 'The sync script is not updated yet. Paste the new code, redeploy it, then try again.' : m === 'not the owner' ? 'That Google account does not own the sync script.' : m === 'wrong app' ? 'The script was made for a different app. Copy the code again from Settings.' : 'Could not sign in: ' + m;
+    throw f;
+  }
+  if (save) { try { await saveRelayUrl(url); } catch (e) {} }
+  localStorage.setItem('dash-dev', JSON.stringify({url, id: j.id, token: j.token, name: deviceName()}));
+  ['dash-relay', 'dash-tok', 'dash-in'].forEach(k => localStorage.removeItem(k));
+  token = null; exp = 0; signedIn = true; status = 'syncing'; render(true);
   await pull(true); startPolling();
 }
+async function connectUpgrade(url) {
+  try { await getToken(known() ? '' : 'consent'); } catch (e) { toast('Sign-in did not finish. Try again.'); return; }
+  try { await devRegister(url, true); } catch (e) { status = signedIn ? status : 'offline'; render(true); toast(e && e.friendly ? e.friendly : 'Could not connect'); }
+}
+function wipeLocal() { ['dash-dev', 'dash-relay', 'dash-in', 'dash-tok', 'dash-cache'].forEach(k => localStorage.removeItem(k)); state = norm({}); token = null; exp = 0; fileId = null; signedIn = false; status = 'offline'; view.devs = null; render(true); }
+function revokedHere() { wipeLocal(); toast('This device was disconnected'); }
+async function devSignOut() { const s = session(); if (s) { try { await devCall(s, {act: 'signout'}); } catch (e) {} } wipeLocal(); toast('Signed out'); }
+const ago = ms => { const m = Math.round((now() - ms) / 60000); return m < 2 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+const devInner = () => `${(view.devs || []).map(d => `<div class="row dev"><span class="t"><b>${esc(d.name)}</b>${d.me ? '<em class="me">This Device</em>' : ''}<small>Added ${new Date(d.c).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})} \u00B7 Active ${ago(d.l)}</small></span><button class="ghost nb" data-a="devren" data-v="${esc(d.id)}">Rename</button>${d.me ? '' : `<button class="ghost nb" data-a="devrev" data-v="${esc(d.id)}">Disconnect</button>`}</div>`).join('') || `<div class="empty">${view.devErr ? 'Could not load devices.' : 'Loading\u2026'}</div>`}${view.devLegacy === 1 ? '<div class="row dev"><span class="t"><b>Old connections</b><small>Devices still on the old connection keep syncing.</small></span><button class="ghost nb" data-a="devleg">Turn Off</button></div>' : ''}`;
+async function devLoad(force) {
+  const s = session(); if (!s || devLoad.busy || (!force && view.devs && now() - (devLoad.t || 0) < 20000)) return;
+  devLoad.busy = true;
+  try { const j = await devCall(s, {act: 'list'}); view.devs = j.devices.map(d => ({...d, me: d.id === s.id})); view.devLegacy = j.legacy ? 1 : 0; view.devErr = 0; devLoad.t = now(); }
+  catch (e) { devLoad.busy = false; if (e && e.denied) return revokedHere(); view.devErr = 1; }
+  devLoad.busy = false;
+  const box = document.getElementById('devbox'); if (box) box.innerHTML = devInner();
+}
+function mkTc() { if (!tc && window.google && google.accounts) tc = google.accounts.oauth2.initTokenClient({client_id: CLIENT_ID, scope: SCOPE, callback: () => {}}); return tc; }
 function initAuth() {
-  if (relay()) { signedIn = true; pull(true); startPolling(); return; }
+  if (session() || relay()) { signedIn = true; pull(true); startPolling(); return; }
   if (!window.google || !google.accounts) return setTimeout(initAuth, 200);
-  tc = google.accounts.oauth2.initTokenClient({client_id: CLIENT_ID, scope: SCOPE, callback: () => {}});
+  mkTc();
   try { const k = JSON.parse(localStorage.getItem('dash-tok')); if (k && k.exp > now()) { token = k.t; exp = k.exp; signedIn = true; pull(true); startPolling(); return; } } catch (e) {}
   render();
 }
 function getToken(prompt) {
   return new Promise((res, rej) => {
+    if (!mkTc()) return rej(new Error('Google is still loading'));
     tc.callback = r => { if (r.error) return rej(r); token = r.access_token; exp = now() + (r.expires_in - 60) * 1000; try { localStorage.setItem('dash-tok', JSON.stringify({t: token, exp})); } catch (e) {} res(token); };
     tc.error_callback = e => rej(e);
     tc.requestAccessToken({prompt});
@@ -361,10 +406,12 @@ async function api(url, opts = {}, retry = true) {
 async function connect(prompt) {
   try {
     await getToken(prompt);
+    const url = session() ? null : await readRelayUrl().catch(() => null);
+    if (url) { await devRegister(url, false); return; }
     localStorage.setItem('dash-in', '1'); signedIn = true;
     await pull(true);
     startPolling();
-  } catch (e) { status = 'offline'; signedIn = false; render(); toast('Sign-in did not finish. Tap Sign in to try again.'); }
+  } catch (e) { status = 'offline'; signedIn = false; render(); toast(e && e.friendly ? e.friendly : 'Sign-in did not finish. Tap Sign in to try again.'); }
 }
 async function findFile() {
   const q = encodeURIComponent("name='" + FILE + "'");
@@ -372,12 +419,14 @@ async function findFile() {
   return r.files[0] ? r.files[0].id : null;
 }
 async function readRemote() {
+  const ss = session(); if (ss) { const j = await devCall(ss, {act: 'get'}); return j.data && Object.keys(j.data).length ? j.data : null; }
   const rl = relay(); if (rl) return relayGet(rl);
   if (!fileId) fileId = await findFile();
   if (!fileId) return null;
   return (await api('https://www.googleapis.com/drive/v3/files/' + fileId + '?alt=media')).json();
 }
 async function writeRemote(data) {
+  const ss = session(); if (ss) { await devCall(ss, {act: 'put', data}); return; }
   const rl = relay(); if (rl) return relayPut(rl, data);
   const body = JSON.stringify(data);
   if (fileId) { await api('https://www.googleapis.com/upload/drive/v3/files/' + fileId + '?uploadType=media', {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body}); return; }
@@ -394,12 +443,12 @@ async function pull(first) {
     stampRecurring();
     if (!remote || JSON.stringify(state) !== JSON.stringify(remote)) await writeRemote(state);
     status = 'synced'; render();
-  } catch (e) { status = signedIn ? 'error' : 'offline'; render(); }
+  } catch (e) { if (e && (e.denied || e.message === 'denied') && (session() || relay())) { busy = false; revokedHere(); return; } status = signedIn ? 'error' : 'offline'; render(); }
   busy = false;
 }
 function startPolling() {
   if (startPolling.on) return; startPolling.on = true;
-  setInterval(() => { if (!document.hidden && signedIn && !saveTimer && (!relay() || now() - (startPolling.t || 0) > 55000)) { startPolling.t = now(); pull(); } }, 25000);
+  setInterval(() => { if (!document.hidden && signedIn && !saveTimer && (!(relay() || session()) || now() - (startPolling.t || 0) > 55000)) { startPolling.t = now(); pull(); } }, 25000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && signedIn && !saveTimer) pull(); });
 }
 function changed(quiet) {
@@ -726,7 +775,7 @@ const isPhone = () => !!(window.matchMedia && window.matchMedia('(max-width:700p
 let renderedTab = null;
 function render(force) {
   if (!signedIn && !known()) {
-    $app.innerHTML = `<div class="gate"><h1>Big Guy Life Dashboard</h1><p class="empty">Sign In With Google to load your data from your own Drive. Nothing is stored anywhere else.</p><button class="btn" data-a="signin">Sign In With Google</button></div>`;
+    $app.innerHTML = `<div class="gate"><h1>Big Guy Life Dashboard</h1><p class="empty">Sign In With Google once on this device. It stays signed in until you sign out. Your data stays in your own Google account.</p><button class="btn" data-a="signin">Sign In With Google</button></div>`;
     return;
   }
   if (!force && $app.querySelector('input:focus,textarea:focus')) { const s = document.getElementById('sync'); if (s) s.textContent = statusText(); return; }
@@ -740,6 +789,7 @@ function render(force) {
   <nav class="tabs">${TABS.map(([k, n]) => `<button class="tab${view.tab === k ? ' on' : ''}" data-a="tab" data-v="${k}">${n}</button>`).join('')}</nav>
   ${view.tab === 'data' ? '' : errBanner(view.tab)}${({home: homeP, sched: schedP, hw: hwP, habit: habitP, data: dataP})[view.tab]()}`;
   restoreDrafts();
+  if (view.tab === 'data' && session()) devLoad();
   if (sameTab) { applyScroll(snap); window.scrollTo(window.scrollX, sy); } else if (isPhone()) window.scrollTo(0, 0);
   renderedTab = view.tab;
   $app.querySelectorAll('textarea.pad').forEach(fit);
@@ -886,30 +936,68 @@ const LIST_META = [
   ['note', 'Notepad', 'Free text. The notepad on the dashboard edits this same box.'],
   ['quote', 'Quotes', 'One quote per line, with an optional author after a dash: "The only way out is through" - Robert Frost. Type the quotation marks yourself if you want them. The dashboard shows one each day.']
 ];
-const genKey = () => { let k = localStorage.getItem('dash-rkey'); if (!k) { const a = new Uint8Array(18); crypto.getRandomValues(a); k = [...a].map(x => x.toString(16).padStart(2, '0')).join(''); localStorage.setItem('dash-rkey', k); } return k; };
-const gsCode = k => [
-  "const KEY = '" + k + "';",
-  "const NAME = 'big-guy-dashboard.json';",
-  "function file_() { const it = DriveApp.getFilesByName(NAME); return it.hasNext() ? it.next() : DriveApp.createFile(NAME, '{}', MimeType.PLAIN_TEXT); }",
-  "function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }",
-  "function doGet(e) {",
-  "  if (!e.parameter || e.parameter.key !== KEY) return out_({error: 'denied'});",
-  "  return ContentService.createTextOutput(file_().getBlob().getDataAsString()).setMimeType(ContentService.MimeType.JSON);",
-  "}",
-  "function doPost(e) {",
-  "  var b; try { b = JSON.parse(e.postData.contents); } catch (x) { return out_({error: 'bad request'}); }",
-  "  if (b.key !== KEY) return out_({error: 'denied'});",
-  "  var lock = LockService.getScriptLock(); lock.waitLock(10000);",
-  "  try { file_().setContent(JSON.stringify(b.data)); } finally { lock.releaseLock(); }",
-  "  return out_({ok: true});",
-  "}"
-].join('\n');
+const gsCode = lk => `var CLIENT_ID = '${CLIENT_ID}';
+var LEGACY_KEY = '${lk || ''}';
+var NAME = 'big-guy-dashboard.json';
+var P = PropertiesService.getScriptProperties();
+function authorize() { return Session.getEffectiveUser().getEmail(); }
+function file_() { var it = DriveApp.getFilesByName(NAME); return it.hasNext() ? it.next() : DriveApp.createFile(NAME, '{}', MimeType.PLAIN_TEXT); }
+function out_(o) { return ContentService.createTextOutput(typeof o === 'string' ? o : JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function hash_(s) { return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s)); }
+function rand_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); }
+function devs_() { try { return JSON.parse(P.getProperty('devs') || '{}'); } catch (x) { return {}; } }
+function save_(d) { P.setProperty('devs', JSON.stringify(d)); }
+function legacy_() { return !!LEGACY_KEY && P.getProperty('legacyOff') !== '1'; }
+function doGet(e) {
+  if (!legacy_() || !e.parameter || e.parameter.key !== LEGACY_KEY) return out_({error: 'denied'});
+  return out_(file_().getBlob().getDataAsString() || '{}');
+}
+function doPost(e) {
+  var b; try { b = JSON.parse(e.postData.contents); } catch (x) { return out_({error: 'bad request'}); }
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(20000); } catch (x) { return out_({error: 'busy'}); }
+  try { return out_(handle_(b)); } catch (x) { return out_({error: 'server error'}); } finally { lock.releaseLock(); }
+}
+function register_(b) {
+  if (!b.gtoken) return {error: 'no token'};
+  var r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(b.gtoken), {muteHttpExceptions: true});
+  if (r.getResponseCode() !== 200) return {error: 'google rejected the sign-in'};
+  var t = JSON.parse(r.getContentText()), owner = String(Session.getEffectiveUser().getEmail()).toLowerCase();
+  if (t.aud !== CLIENT_ID) return {error: 'wrong app'};
+  if (!t.email || String(t.email).toLowerCase() !== owner || String(t.email_verified) !== 'true') return {error: 'not the owner'};
+  var d = devs_(), id = rand_().slice(0, 12), token = rand_(), n = Date.now();
+  d[id] = {h: hash_(token), name: String(b.name || 'Device').slice(0, 40), c: n, l: n};
+  save_(d);
+  return {ok: true, id: id, token: token};
+}
+function handle_(b) {
+  if (b.act === 'register') return register_(b);
+  if (!b.act) {
+    if (!legacy_() || b.key !== LEGACY_KEY) return {error: 'denied'};
+    file_().setContent(JSON.stringify(b.data)); return {ok: true};
+  }
+  var d = devs_(), me = d[b.id];
+  if (!me || !b.token || me.h !== hash_(String(b.token))) return {error: 'denied'};
+  var n = Date.now(); if (n - (me.l || 0) > 600000) { me.l = n; save_(d); }
+  if (b.act === 'get') return '{"ok":true,"data":' + (file_().getBlob().getDataAsString() || '{}') + '}';
+  if (b.act === 'put') { file_().setContent(JSON.stringify(b.data)); return {ok: true}; }
+  if (b.act === 'list') return {ok: true, legacy: legacy_(), devices: Object.keys(d).map(function (k) { return {id: k, name: d[k].name, c: d[k].c, l: d[k].l || d[k].c}; }).sort(function (x, y) { return x.c - y.c; })};
+  if (b.act === 'rename') { if (d[b.target]) { d[b.target].name = String(b.name || 'Device').slice(0, 40); save_(d); } return {ok: true}; }
+  if (b.act === 'revoke') { if (b.target && d[b.target]) { delete d[b.target]; save_(d); } return {ok: true}; }
+  if (b.act === 'signout') { delete d[b.id]; save_(d); return {ok: true}; }
+  if (b.act === 'legacy') { if (b.on) P.deleteProperty('legacyOff'); else P.setProperty('legacyOff', '1'); return {ok: true}; }
+  return {error: 'unknown'};
+}`;
 function relayPanel() {
-  if (relay()) return `<div class="panel" style="margin-top:16px"><div class="tb"><h2 style="margin:0;flex:1">Always-On Sync</h2><button class="btn" data-a="relaycopy">Copy Phone Link</button><button class="ghost" data-a="relaydisc">Disconnect</button></div><p class="tag">Connected. This device syncs without a Google sign-in, so it stays signed in. Open the phone link once on each other device. Keep that link private.</p></div>`;
-  const k = genKey();
-  return `<div class="panel" style="margin-top:16px"><h2>Always-On Sync</h2><p class="tag">Optional. Syncs through a small script in your own Google account, so no hourly sign-in on any device.</p>
-  <details class="setup"><summary class="ghost">Setup Steps</summary><ol class="steps"><li>Go to script.google.com and click New project.</li><li>Delete what is there, paste the code below, and save.</li><li>Click Deploy, then New deployment, then the gear and Web app. Set Execute as: Me and Who has access: Anyone, then Deploy.</li><li>Click Authorize access, choose your account, and continue past the unverified screen (Advanced, then Go to project).</li><li>Copy the Web app URL, paste it below with the key, and press Connect.</li></ol><textarea class="code" readonly rows="9">${esc(gsCode(k))}</textarea><button class="btn" data-a="relaycode">Copy Code</button></details>
-  <div class="rlf"><input type="text" id="rl-url" placeholder="Web App URL" autocomplete="off"><input type="text" id="rl-key" value="${k}" placeholder="Key" autocomplete="off"><button class="btn" data-a="relayconnect">Connect</button></div></div>`;
+  const s = session();
+  if (s) return `<div class="panel" style="margin-top:16px"><div class="tb"><h2 style="margin:0;flex:1">Devices</h2><button class="ghost" data-a="devsignout">Sign Out This Device</button></div><p class="tag">Every device signs in with Google once, then stays signed in until you sign it out. Disconnect a device here to cut off its access.</p><div id="devbox">${devInner()}</div></div>`;
+  const r = relay(), up = !!r;
+  const steps = up
+    ? '<li>Open your sync script at script.google.com.</li><li>Select all the code, delete it, paste the new code below, and save.</li><li>Pick authorize in the function menu at the top, click Run, and approve the permissions (Advanced, then Go to project).</li><li>Click Deploy, then Manage deployments, then the pencil. Set Version to New version and click Deploy. The web app URL stays the same.</li><li>Press Sign In With Google below.</li>'
+    : '<li>Go to script.google.com and click New project.</li><li>Delete what is there, paste the code below, and save.</li><li>Pick authorize in the function menu at the top, click Run, and approve the permissions (Advanced, then Go to project).</li><li>Click Deploy, then New deployment, then the gear and Web app. Set Execute as: Me and Who has access: Anyone, then Deploy.</li><li>Copy the Web app URL, paste it below, and press Sign In With Google.</li>';
+  return `<div class="panel" style="margin-top:16px"><div class="tb"><h2 style="margin:0;flex:1">Always-On Sign-In</h2></div><p class="tag">${up ? 'This device still uses the old connection. Upgrade to sign in with Google once per device, stay signed in, and manage your devices here.' : 'Optional. Sign in with Google once on each device and stay signed in until you sign out. Syncs through a small script in your own Google account.'}</p>
+  <details class="setup"><summary class="ghost">${up ? 'Upgrade Steps' : 'Setup Steps'}</summary><ol class="steps">${steps}</ol><textarea class="code" readonly rows="9">${esc(gsCode(up ? r.key : ''))}</textarea><button class="btn" data-a="relaycode">Copy Code</button></details>
+  <div class="rlf"><input type="text" id="dv-url" value="${up ? esc(r.url) : ''}" placeholder="Web App URL" autocomplete="off"><button class="btn" data-a="devup">Sign In With Google</button></div></div>`;
 }
 const dataP = () => `<div class="panel"><h2>Settings</h2><div class="sgrid">
   <div class="sset"><div class="sl">Show Instructions</div><label class="tgl"><input type="checkbox" data-hlp="1"${view.help ? ' checked' : ''}><span class="knob"></span></label><div class="tag hint">Shows the small gray help text under each list.</div></div>
@@ -941,10 +1029,12 @@ const reCal = () => { const w = document.getElementById('calwrap'); if (w) keepS
 $app.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, v = b.dataset.v, u = now(), c = view.cur;
-  if (a === 'relayconnect') { relayConnect(document.getElementById('rl-url').value.trim(), document.getElementById('rl-key').value.trim()); return; }
-  if (a === 'relaycopy') { const r = relay(); if (r) { const link = location.origin + location.pathname + '#relay=' + encodeURIComponent(JSON.stringify(r)); if (navigator.clipboard) navigator.clipboard.writeText(link).then(() => toast('Link Copied'), () => prompt('Copy This Link', link)); else prompt('Copy This Link', link); } return; }
-  if (a === 'relaydisc') { if (confirm('Disconnect always-on sync on this device?')) { localStorage.removeItem('dash-relay'); signedIn = false; status = 'offline'; render(true); } return; }
   if (a === 'relaycode') { const ta = $app.querySelector('textarea.code'); if (navigator.clipboard) navigator.clipboard.writeText(ta.value); else { ta.select(); document.execCommand('copy'); } toast('Code Copied'); return; }
+  if (a === 'devup') { const url = (document.getElementById('dv-url').value || '').trim(); if (!RURL.test(url)) { toast('Paste The Web App URL That Ends In /exec'); return; } connectUpgrade(url); return; }
+  if (a === 'devsignout') { if (confirm('Sign out of this device? It stops syncing until you sign in again.')) devSignOut(); return; }
+  if (a === 'devrev') { if (!confirm('Disconnect that device? It is signed out the next time it syncs.')) return; devCall(session(), {act: 'revoke', target: v}).then(() => { toast('Device disconnected'); return devLoad(true); }).catch(e => { if (e && e.denied) revokedHere(); else toast('Could not disconnect. Try again.'); }); return; }
+  if (a === 'devren') { const dv = (view.devs || []).find(x => x.id === v), nm = prompt('Device name', dv ? dv.name : ''); if (!nm || !nm.trim()) return; devCall(session(), {act: 'rename', target: v, name: nm.trim()}).then(() => devLoad(true)).catch(e => { if (e && e.denied) revokedHere(); else toast('Could not rename. Try again.'); }); return; }
+  if (a === 'devleg') { if (!confirm('Turn off the old connection? Devices still using it stop syncing until they sign in with Google.')) return; devCall(session(), {act: 'legacy', on: false}).then(() => devLoad(true)).catch(e => { if (e && e.denied) revokedHere(); else toast('Could not change that. Try again.'); }); return; }
   if (a === 'qaopen') { view.qa = true; reCal(); const qi = $app.querySelector('form.qa input'); if (qi) qi.focus(); return; }
   if (a === 'qaclose') { view.qa = false; reCal(); return; }
   if (a === 'addopen') { const bx = b.closest('.addbox'); bx.classList.add('open'); const f1 = bx.querySelector('input'); if (f1) f1.focus(); return; }
